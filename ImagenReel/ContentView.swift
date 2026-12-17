@@ -1,3 +1,4 @@
+import AVFoundation
 import Photos
 import PhotosUI
 import SwiftUI
@@ -7,13 +8,31 @@ struct ReelItem: Identifiable {
     let id: UUID
     let original: UIImage
     var processed: UIImage?
+    var scene: LayerScene?
+    var selectedLayerID: Int?
+    var layeredPreview: UIImage?
     var isProcessing: Bool
 
-    init(id: UUID = UUID(), original: UIImage, processed: UIImage? = nil, isProcessing: Bool = false) {
+    init(
+        id: UUID = UUID(),
+        original: UIImage,
+        processed: UIImage? = nil,
+        scene: LayerScene? = nil,
+        selectedLayerID: Int? = nil,
+        layeredPreview: UIImage? = nil,
+        isProcessing: Bool = false
+    ) {
         self.id = id
         self.original = original
         self.processed = processed
+        self.scene = scene
+        self.selectedLayerID = selectedLayerID
+        self.layeredPreview = layeredPreview
         self.isProcessing = isProcessing
+    }
+
+    var displayedImage: UIImage {
+        layeredPreview ?? processed ?? original
     }
 }
 
@@ -50,7 +69,7 @@ struct ContentView: View {
                     Button {
                         processAll()
                     } label: {
-                        Label("Procesar", systemImage: "wand.and.stars")
+                        Label("Separar piezas", systemImage: "square.3.layers.3d")
                     }
                     .disabled(reelItems.isEmpty || isProcessing)
                 }
@@ -72,14 +91,14 @@ struct ContentView: View {
 
     private var emptyState: some View {
         VStack(spacing: 20) {
-            Image(systemName: "photo.on.rectangle.angled")
+            Image(systemName: "square.3.layers.3d")
                 .font(.system(size: 64, weight: .light))
                 .foregroundStyle(.white.opacity(0.8))
 
-            Text("Tu reel de imágenes")
+            Text("Tu reel de imágenes por capas")
                 .font(.title2.weight(.semibold))
 
-            Text("Carga imágenes desde Fotos para comenzar")
+            Text("Carga imágenes, separa sus piezas y toca una para traerla al primer plano")
                 .foregroundStyle(.white.opacity(0.65))
 
             PhotosPicker(selection: $pickerItems, maxSelectionCount: 30, matching: .images) {
@@ -100,11 +119,13 @@ struct ContentView: View {
     private var reel: some View {
         ScrollView(.vertical) {
             LazyVStack(spacing: 14) {
-                ForEach(reelItems) { item in
-                    ReelCard(item: item) {
-                        saveToPhotos(item.processed ?? item.original)
+                ForEach(Array(reelItems.enumerated()), id: \.element.id) { index, item in
+                    ReelCard(item: item) { location, viewSize in
+                        selectLayer(at: location, in: viewSize, itemIndex: index)
+                    } onSave: {
+                        saveToPhotos(item.displayedImage)
                     } onShare: {
-                        share(item.processed ?? item.original)
+                        share(item.displayedImage)
                     }
                 }
             }
@@ -144,25 +165,57 @@ struct ContentView: View {
         reelItems = reelItems.map { item in
             var updated = item
             updated.isProcessing = true
+            updated.selectedLayerID = nil
+            updated.layeredPreview = nil
             return updated
         }
 
-        let itemsToProcess = reelItems
+        let itemsToProcess = reelItems.map { (id: $0.id, original: $0.original) }
         Task.detached(priority: .userInitiated) {
             let processed = itemsToProcess.map { item in
-                ReelItem(
-                    id: item.id,
-                    original: item.original,
-                    processed: ImageProcessor.process(item.original),
-                    isProcessing: false
-                )
+                let result = ImageProcessor.processAndAnalyze(item.original)
+                let preview = result.scene.flatMap {
+                    ImageProcessor.composite(scene: $0, selectedLayerID: nil)
+                }
+                return (id: item.id, processed: result.processed, scene: result.scene, preview: preview)
             }
 
             await MainActor.run {
-                reelItems = processed
+                for result in processed {
+                    guard let index = reelItems.firstIndex(where: { $0.id == result.id }) else { continue }
+                    reelItems[index].processed = result.processed
+                    reelItems[index].scene = result.scene
+                    reelItems[index].layeredPreview = result.preview
+                    reelItems[index].isProcessing = false
+                }
                 isProcessing = false
             }
         }
+    }
+
+    private func selectLayer(at location: CGPoint, in viewSize: CGSize, itemIndex: Int) {
+        guard reelItems.indices.contains(itemIndex),
+              let scene = reelItems[itemIndex].scene else {
+            return
+        }
+
+        let displayRect = AVMakeRect(
+            aspectRatio: scene.size,
+            insideRect: CGRect(origin: .zero, size: viewSize)
+        )
+        guard displayRect.contains(location) else { return }
+
+        let imagePoint = CGPoint(
+            x: (location.x - displayRect.minX) / displayRect.width * scene.size.width,
+            y: (location.y - displayRect.minY) / displayRect.height * scene.size.height
+        )
+        let selected = ImageProcessor.layer(at: imagePoint, in: scene)
+
+        reelItems[itemIndex].selectedLayerID = selected
+        reelItems[itemIndex].layeredPreview = ImageProcessor.composite(
+            scene: scene,
+            selectedLayerID: selected
+        )
     }
 
     private func saveToPhotos(_ image: UIImage) {
@@ -203,17 +256,28 @@ struct ContentView: View {
 
 private struct ReelCard: View {
     let item: ReelItem
+    let onSelect: (CGPoint, CGSize) -> Void
     let onSave: () -> Void
     let onShare: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Image(uiImage: item.processed ?? item.original)
+            Image(uiImage: item.displayedImage)
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 18))
                 .overlay {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .gesture(
+                                SpatialTapGesture().onEnded { value in
+                                    onSelect(value.location, proxy.size)
+                                }
+                            )
+                    }
+
                     if item.isProcessing {
                         ProgressView()
                             .tint(.white)
@@ -223,10 +287,18 @@ private struct ReelCard: View {
                     }
                 }
 
-            HStack {
-                Text(item.processed == nil ? "Original" : "Procesada")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.75))
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(statusText)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.85))
+
+                    if item.scene != nil && !item.isProcessing {
+                        Text("Toca una pieza para traerla al frente")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
 
                 Spacer()
 
@@ -243,6 +315,13 @@ private struct ReelCard: View {
             .buttonStyle(.plain)
             .foregroundStyle(.white)
         }
+    }
+
+    private var statusText: String {
+        if item.isProcessing { return "Separando piezas…" }
+        if let scene = item.scene { return "Capas detectadas: \(scene.layers.count)" }
+        if item.processed != nil { return "Procesada" }
+        return "Original"
     }
 }
 
