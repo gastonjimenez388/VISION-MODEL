@@ -69,7 +69,7 @@ struct ContentView: View {
                     Button {
                         processAll()
                     } label: {
-                        Label("Separar piezas", systemImage: "square.3.layers.3d")
+                        Label("Extraer piezas", systemImage: "wand.and.stars")
                     }
                     .disabled(reelItems.isEmpty || isProcessing)
                 }
@@ -95,10 +95,10 @@ struct ContentView: View {
                 .font(.system(size: 64, weight: .light))
                 .foregroundStyle(.white.opacity(0.8))
 
-            Text("Tu reel de imágenes por capas")
+                Text("Tu reel de imágenes")
                 .font(.title2.weight(.semibold))
 
-            Text("Carga imágenes, separa sus piezas y toca una para traerla al primer plano")
+            Text("Carga imágenes, procesa una y toca una pieza para extraerla al frente")
                 .foregroundStyle(.white.opacity(0.65))
 
             PhotosPicker(selection: $pickerItems, maxSelectionCount: 30, matching: .images) {
@@ -294,7 +294,7 @@ private struct ReelCard: View {
                         .foregroundStyle(.white.opacity(0.85))
 
                     if item.scene != nil && !item.isProcessing {
-                        Text("Toca una pieza para traerla al frente")
+                        Text("Toca una pieza para extraerla; el fondo quedará desenfocado")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.55))
                     }
@@ -319,7 +319,7 @@ private struct ReelCard: View {
 
     private var statusText: String {
         if item.isProcessing { return "Separando piezas…" }
-        if let scene = item.scene { return "Capas detectadas: \(scene.layers.count)" }
+        if item.scene != nil { return "Piezas detectadas: toca una para extraerla" }
         if item.processed != nil { return "Procesada" }
         return "Original"
     }
