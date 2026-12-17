@@ -8,9 +8,10 @@ enum ImageProcessor {
     static func process(_ image: UIImage) -> UIImage? {
         guard let input = CIImage(image: image) else { return nil }
 
-        let adjusted = input.autoAdjustmentFilters.reduce(input) { current, filter in
-            filter.setValue(current, forKey: kCIInputImageKey)
-            return filter.outputImage ?? current
+        var adjusted = input
+        for filter in input.autoAdjustmentFilters {
+            filter.setValue(adjusted, forKey: kCIInputImageKey)
+            adjusted = filter.outputImage ?? adjusted
         }
 
         let resized = resizedImage(adjusted)
