@@ -9,7 +9,7 @@ enum ImageProcessor {
         guard let input = CIImage(image: image) else { return nil }
 
         var adjusted = input
-        for filter in input.autoAdjustmentFilters {
+        for filter in input.autoAdjustmentFilters() {
             filter.setValue(adjusted, forKey: kCIInputImageKey)
             adjusted = filter.outputImage ?? adjusted
         }
