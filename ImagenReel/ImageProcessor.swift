@@ -48,36 +48,28 @@ enum ImageProcessor {
     }
 
     static func composite(scene: LayerScene, selectedLayerID: Int?) -> UIImage? {
+        guard let selectedLayerID,
+              let selectedLayer = scene.layers.first(where: { $0.id == selectedLayerID }) else {
+            return scene.base
+        }
+
         let renderer = UIGraphicsImageRenderer(size: scene.size)
         let rect = CGRect(origin: .zero, size: scene.size)
+        let background = blurredImage(scene.base) ?? scene.base
 
         return renderer.image { rendererContext in
-            scene.base.draw(in: rect)
+            background.draw(in: rect)
 
-            UIColor.black.withAlphaComponent(0.34).setFill()
+            UIColor.black.withAlphaComponent(0.18).setFill()
             rendererContext.cgContext.fill(rect)
 
-            let backgroundLayers = scene.layers.filter { $0.id != selectedLayerID }
-            for (index, layer) in backgroundLayers.enumerated() {
-                drawLayer(
-                    layer,
-                    in: rendererContext.cgContext,
-                    rect: rect,
-                    scale: 0.92 + CGFloat(index) * 0.015,
-                    alpha: 0.48 + CGFloat(index) * 0.025
-                )
-            }
-
-            if let selectedLayerID,
-               let selectedLayer = scene.layers.first(where: { $0.id == selectedLayerID }) {
-                drawLayer(
-                    selectedLayer,
-                    in: rendererContext.cgContext,
-                    rect: rect,
-                    scale: 1.08,
-                    alpha: 1
-                )
-            }
+            drawLayer(
+                selectedLayer,
+                in: rendererContext.cgContext,
+                rect: rect,
+                scale: 1.08,
+                alpha: 1
+            )
         }
     }
 
@@ -90,8 +82,20 @@ enum ImageProcessor {
 
         for layer in scene.layers.reversed() {
             guard x < layer.mask.width, y < layer.mask.height else { continue }
-            if maskContains(layer.mask, x: x, y: y) {
-                return layer.id
+
+            for offsetY in -12...12 {
+                for offsetX in -12...12 {
+                    let sampleX = x + offsetX
+                    let sampleY = y + offsetY
+                    guard sampleX >= 0, sampleY >= 0,
+                          sampleX < layer.mask.width, sampleY < layer.mask.height else {
+                        continue
+                    }
+
+                    if maskContains(layer.mask, x: sampleX, y: sampleY) {
+                        return layer.id
+                    }
+                }
             }
         }
 
@@ -120,8 +124,35 @@ enum ImageProcessor {
         }
 
         let bytesPerPixel = max(1, mask.bitsPerPixel / 8)
-        let offset = y * mask.bytesPerRow + x * bytesPerPixel
-        return bytes[offset] > 18
+        let dataLength = CFDataGetLength(data)
+        let candidateRows = [y, mask.height - 1 - y]
+
+        for row in candidateRows where row >= 0 && row < mask.height {
+            let offset = row * mask.bytesPerRow + x * bytesPerPixel
+            guard offset >= 0, offset < dataLength else { continue }
+            if bytes[offset] > 18 {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private static func blurredImage(_ image: UIImage) -> UIImage? {
+        guard let input = CIImage(image: image),
+              let filter = CIFilter(name: "CIGaussianBlur") else {
+            return nil
+        }
+
+        filter.setValue(input, forKey: kCIInputImageKey)
+        filter.setValue(18, forKey: kCIInputRadiusKey)
+
+        guard let output = filter.outputImage?.cropped(to: input.extent),
+              let cgImage = context.createCGImage(output, from: input.extent) else {
+            return nil
+        }
+
+        return UIImage(cgImage: cgImage, scale: image.scale, orientation: .up)
     }
 
     @available(iOS 17.0, *)
