@@ -1,5 +1,19 @@
 import CoreImage
+import ImageIO
 import UIKit
+import Vision
+
+struct ImageLayer: Identifiable {
+    let id: Int
+    let image: UIImage
+    let mask: CGImage
+}
+
+struct LayerScene {
+    let base: UIImage
+    let layers: [ImageLayer]
+    let size: CGSize
+}
 
 enum ImageProcessor {
     private static let context = CIContext()
@@ -20,6 +34,166 @@ enum ImageProcessor {
         }
 
         return UIImage(cgImage: cgImage, scale: image.scale, orientation: image.imageOrientation)
+    }
+
+    static func processAndAnalyze(_ image: UIImage) -> (processed: UIImage?, scene: LayerScene?) {
+        let processed = process(image)
+
+        guard #available(iOS 17.0, *),
+              let scene = detectLayers(in: processed ?? image) else {
+            return (processed, nil)
+        }
+
+        return (processed, scene)
+    }
+
+    static func composite(scene: LayerScene, selectedLayerID: Int?) -> UIImage? {
+        let renderer = UIGraphicsImageRenderer(size: scene.size)
+        let rect = CGRect(origin: .zero, size: scene.size)
+
+        return renderer.image { rendererContext in
+            scene.base.draw(in: rect)
+
+            UIColor.black.withAlphaComponent(0.34).setFill()
+            rendererContext.cgContext.fill(rect)
+
+            let backgroundLayers = scene.layers.filter { $0.id != selectedLayerID }
+            for (index, layer) in backgroundLayers.enumerated() {
+                drawLayer(
+                    layer,
+                    in: rendererContext.cgContext,
+                    rect: rect,
+                    scale: 0.92 + CGFloat(index) * 0.015,
+                    alpha: 0.48 + CGFloat(index) * 0.025
+                )
+            }
+
+            if let selectedLayerID,
+               let selectedLayer = scene.layers.first(where: { $0.id == selectedLayerID }) {
+                drawLayer(
+                    selectedLayer,
+                    in: rendererContext.cgContext,
+                    rect: rect,
+                    scale: 1.08,
+                    alpha: 1
+                )
+            }
+        }
+    }
+
+    static func layer(at point: CGPoint, in scene: LayerScene) -> Int? {
+        guard let firstMask = scene.layers.first?.mask else { return nil }
+        let x = Int((point.x / scene.size.width * CGFloat(firstMask.width)).rounded())
+        let y = Int((point.y / scene.size.height * CGFloat(firstMask.height)).rounded())
+
+        guard x >= 0, y >= 0 else { return nil }
+
+        for layer in scene.layers.reversed() {
+            guard x < layer.mask.width, y < layer.mask.height else { continue }
+            if maskContains(layer.mask, x: x, y: y) {
+                return layer.id
+            }
+        }
+
+        return nil
+    }
+
+    private static func drawLayer(
+        _ layer: ImageLayer,
+        in context: CGContext,
+        rect: CGRect,
+        scale: CGFloat,
+        alpha: CGFloat
+    ) {
+        context.saveGState()
+        context.translateBy(x: rect.midX, y: rect.midY)
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -rect.midX, y: -rect.midY)
+        layer.image.draw(in: rect, blendMode: .normal, alpha: alpha)
+        context.restoreGState()
+    }
+
+    private static func maskContains(_ mask: CGImage, x: Int, y: Int) -> Bool {
+        guard let data = mask.dataProvider?.data,
+              let bytes = CFDataGetBytePtr(data) else {
+            return false
+        }
+
+        let bytesPerPixel = max(1, mask.bitsPerPixel / 8)
+        let offset = y * mask.bytesPerRow + x * bytesPerPixel
+        return bytes[offset] > 18
+    }
+
+    @available(iOS 17.0, *)
+    private static func detectLayers(in image: UIImage) -> LayerScene? {
+        let normalized = normalizedImage(image)
+        guard let sourceCGImage = normalized.cgImage else { return nil }
+
+        let requestHandler = VNImageRequestHandler(
+            cgImage: sourceCGImage,
+            orientation: .up,
+            options: [:]
+        )
+        let request = VNGenerateForegroundInstanceMaskRequest()
+
+        do {
+            try requestHandler.perform([request])
+        } catch {
+            return nil
+        }
+
+        guard let observation = request.results?.first,
+              !observation.allInstances.isEmpty else {
+            return nil
+        }
+
+        let source = CIImage(cgImage: sourceCGImage)
+        let transparentBackground = CIImage(color: .clear).cropped(to: source.extent)
+        var layers: [ImageLayer] = []
+
+        for instance in observation.allInstances.prefix(16) {
+            do {
+                let maskBuffer = try observation.generateScaledMaskForImage(
+                    forInstances: IndexSet(integer: instance),
+                    from: requestHandler
+                )
+                let mask = CIImage(cvPixelBuffer: maskBuffer)
+                guard let maskCGImage = context.createCGImage(mask, from: source.extent),
+                      let blendFilter = CIFilter(name: "CIBlendWithMask") else {
+                    continue
+                }
+
+                blendFilter.setValue(source, forKey: kCIInputImageKey)
+                blendFilter.setValue(transparentBackground, forKey: kCIInputBackgroundImageKey)
+                blendFilter.setValue(mask, forKey: kCIInputMaskImageKey)
+
+                guard let cutout = blendFilter.outputImage,
+                      let cutoutCGImage = context.createCGImage(cutout, from: source.extent) else {
+                    continue
+                }
+
+                layers.append(ImageLayer(
+                    id: instance,
+                    image: UIImage(cgImage: cutoutCGImage),
+                    mask: maskCGImage
+                ))
+            } catch {
+                continue
+            }
+        }
+
+        guard !layers.isEmpty else { return nil }
+        return LayerScene(base: normalized, layers: layers, size: normalized.size)
+    }
+
+    private static func normalizedImage(_ image: UIImage) -> UIImage {
+        guard image.imageOrientation != .up else { return image }
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }
     }
 
     private static func resizedImage(_ image: CIImage) -> CIImage {
