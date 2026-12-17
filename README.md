@@ -8,8 +8,8 @@ Aplicación iPadOS de una sola pantalla para cargar imágenes desde la fototeca,
 - Un único reel vertical.
 - Selección múltiple desde Fotos.
 - Procesamiento local con Core Image: autoajuste de color y exposición, límite de 2048 px en el lado mayor y exportación JPEG de alta calidad.
-- Separación de piezas por capas con Vision en iPadOS 17 o posterior: cada instancia detectada se convierte en una máscara transparente.
-- Selección por toque: la pieza tocada pasa al primer plano y las restantes se componen detrás con escala y opacidad de profundidad.
+- Extracción de piezas con Vision en iPadOS 17 o posterior: cada instancia detectada se convierte en una máscara transparente.
+- Selección por toque: la pieza tocada se muestra aislada al frente y el resto de la imagen queda desenfocado detrás.
 - Guardado de la imagen procesada en Fotos.
 - Compartir una imagen procesada.
 
@@ -29,4 +29,4 @@ El workflow `.github/workflows/ios-ipa.yml` compila una IPA sin firma y la publi
 
 Para una IPA instalable en un iPad real, más adelante habrá que añadir al repositorio los secretos de firma de Apple y activar la firma en el workflow.
 
-El pipeline de procesamiento está aislado en `ImagenReel/ImageProcessor.swift`, incluyendo las máscaras de instancias y la composición por capas.
+El pipeline de procesamiento está aislado en `ImagenReel/ImageProcessor.swift`, incluyendo las máscaras de instancias y la composición de pieza extraída sobre un fondo desenfocado.
