@@ -47,9 +47,12 @@ enum ImageProcessor {
         return (processed, scene)
     }
 
-    static func composite(scene: LayerScene, selectedLayerID: Int?) -> UIImage? {
-        guard let selectedLayerID,
-              let selectedLayer = scene.layers.first(where: { $0.id == selectedLayerID }) else {
+    static func composite(
+        scene: LayerScene,
+        selectedLayerID: Int?,
+        selectedLayer: ImageLayer? = nil
+    ) -> UIImage? {
+        guard let selectedLayer = selectedLayer ?? scene.layers.first(where: { $0.id == selectedLayerID }) else {
             return scene.base
         }
 
@@ -71,6 +74,67 @@ enum ImageProcessor {
                 alpha: 1
             )
         }
+    }
+
+    /// Creates a new cutout around the exact point touched by the user.
+    /// Vision's generic instance segmentation often groups an entire assembly
+    /// together, so the interactive selection uses the image's closed contours
+    /// to split adjacent parts such as rollers, cables and screws.
+    @available(iOS 11.0, *)
+    static func extractLayer(at point: CGPoint, in scene: LayerScene) -> ImageLayer? {
+        guard layer(at: point, in: scene) != nil else { return nil }
+
+        let normalized = normalizedImage(scene.base)
+        guard let sourceCGImage = normalized.cgImage else { return nil }
+
+        let handler = VNImageRequestHandler(
+            cgImage: sourceCGImage,
+            orientation: .up,
+            options: [:]
+        )
+        let request = VNDetectContoursRequest()
+        request.contrastAdjustment = 1.0
+        request.maximumImageDimension = 1536
+
+        do {
+            try handler.perform([request])
+        } catch {
+            return nil
+        }
+
+        guard let observation = request.results?.first else { return nil }
+        let normalizedPoint = CGPoint(
+            x: point.x / scene.size.width,
+            y: 1 - (point.y / scene.size.height)
+        )
+
+        let contours = flattenedContours(observation.topLevelContours)
+            .filter { contour in
+                let box = contour.boundingBox
+                return box.width >= 0.012 && box.height >= 0.012 &&
+                    box.contains(normalizedPoint) &&
+                    contour.normalizedPath.contains(normalizedPoint, using: .winding)
+            }
+            .sorted { lhs, rhs in
+                let leftArea = lhs.boundingBox.width * lhs.boundingBox.height
+                let rightArea = rhs.boundingBox.width * rhs.boundingBox.height
+                return leftArea < rightArea
+            }
+
+        for contour in contours.prefix(12) {
+            guard let mask = maskImage(for: contour, size: scene.size),
+                  let cutout = cutoutImage(source: sourceCGImage, mask: mask) else {
+                continue
+            }
+
+            return ImageLayer(
+                id: 100_000,
+                image: cutout,
+                mask: mask
+            )
+        }
+
+        return nil
     }
 
     static func layer(at point: CGPoint, in scene: LayerScene) -> Int? {
@@ -136,6 +200,59 @@ enum ImageProcessor {
         }
 
         return false
+    }
+
+    @available(iOS 11.0, *)
+    private static func flattenedContours(_ contours: [VNContour]) -> [VNContour] {
+        contours.reduce(into: [VNContour]()) { result, contour in
+            result.append(contour)
+            result.append(contentsOf: flattenedContours(contour.childContours))
+        }
+    }
+
+    private static func maskImage(for contour: VNContour, size: CGSize) -> CGImage? {
+        let width = max(1, Int(size.width.rounded()))
+        let height = max(1, Int(size.height.rounded()))
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return nil
+        }
+
+        context.setFillColor(gray: 1, alpha: 1)
+        context.saveGState()
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: CGFloat(width), y: -CGFloat(height))
+        context.addPath(contour.normalizedPath)
+        context.fillPath()
+        context.restoreGState()
+
+        return context.makeImage()
+    }
+
+    private static func cutoutImage(source: CGImage, mask: CGImage) -> UIImage? {
+        let sourceImage = CIImage(cgImage: source)
+        let maskImage = CIImage(cgImage: mask)
+        let clearBackground = CIImage(color: .clear).cropped(to: sourceImage.extent)
+        guard let blend = CIFilter(name: "CIBlendWithMask") else { return nil }
+
+        blend.setValue(sourceImage, forKey: kCIInputImageKey)
+        blend.setValue(clearBackground, forKey: kCIInputBackgroundImageKey)
+        blend.setValue(maskImage, forKey: kCIInputMaskImageKey)
+
+        guard let output = blend.outputImage,
+              let cgImage = context.createCGImage(output, from: sourceImage.extent) else {
+            return nil
+        }
+
+        return UIImage(cgImage: cgImage)
     }
 
     private static func blurredImage(_ image: UIImage) -> UIImage? {
