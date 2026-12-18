@@ -10,6 +10,8 @@ Aplicación iPadOS de una sola pantalla para cargar imágenes desde la fototeca,
 - Procesamiento local con Core Image: autoajuste de color y exposición, límite de 2048 px en el lado mayor y exportación JPEG de alta calidad.
 - Extracción de piezas con Vision en iPadOS 17 o posterior: cada instancia detectada se convierte en una máscara transparente.
 - Selección por toque: la pieza tocada se muestra aislada al frente y el resto de la imagen queda desenfocado detrás.
+- El análisis del toque se ejecuta en segundo plano para mantener la interfaz disponible y mostrar su progreso.
+- Botón Inicio para vaciar el reel y comenzar una nueva carga.
 - Guardado de la imagen procesada en Fotos.
 - Compartir una imagen procesada.
 
