@@ -10,6 +10,7 @@ struct ReelItem: Identifiable {
     var processed: UIImage?
     var scene: LayerScene?
     var selectedLayerID: Int?
+    var selectedCutout: ImageLayer?
     var layeredPreview: UIImage?
     var isProcessing: Bool
 
@@ -19,6 +20,7 @@ struct ReelItem: Identifiable {
         processed: UIImage? = nil,
         scene: LayerScene? = nil,
         selectedLayerID: Int? = nil,
+        selectedCutout: ImageLayer? = nil,
         layeredPreview: UIImage? = nil,
         isProcessing: Bool = false
     ) {
@@ -27,6 +29,7 @@ struct ReelItem: Identifiable {
         self.processed = processed
         self.scene = scene
         self.selectedLayerID = selectedLayerID
+        self.selectedCutout = selectedCutout
         self.layeredPreview = layeredPreview
         self.isProcessing = isProcessing
     }
@@ -166,6 +169,7 @@ struct ContentView: View {
             var updated = item
             updated.isProcessing = true
             updated.selectedLayerID = nil
+            updated.selectedCutout = nil
             updated.layeredPreview = nil
             return updated
         }
@@ -209,12 +213,14 @@ struct ContentView: View {
             x: (location.x - displayRect.minX) / displayRect.width * scene.size.width,
             y: (location.y - displayRect.minY) / displayRect.height * scene.size.height
         )
-        let selected = ImageProcessor.layer(at: imagePoint, in: scene)
+        let selectedCutout = ImageProcessor.extractLayer(at: imagePoint, in: scene)
 
-        reelItems[itemIndex].selectedLayerID = selected
+        reelItems[itemIndex].selectedCutout = selectedCutout
+        reelItems[itemIndex].selectedLayerID = selectedCutout?.id
         reelItems[itemIndex].layeredPreview = ImageProcessor.composite(
             scene: scene,
-            selectedLayerID: selected
+            selectedLayerID: selectedCutout?.id,
+            selectedLayer: selectedCutout
         )
     }
 
@@ -319,7 +325,8 @@ private struct ReelCard: View {
 
     private var statusText: String {
         if item.isProcessing { return "Separando piezas…" }
-        if item.scene != nil { return "Piezas detectadas: toca una para extraerla" }
+        if item.selectedCutout != nil { return "Pieza aislada: toca otra para cambiarla" }
+        if item.scene != nil { return "Componentes listos: toca uno para aislarlo" }
         if item.processed != nil { return "Procesada" }
         return "Original"
     }
