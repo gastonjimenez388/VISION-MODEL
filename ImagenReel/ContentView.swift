@@ -12,6 +12,7 @@ struct ReelItem: Identifiable {
     var selectedLayerID: Int?
     var selectedCutout: ImageLayer?
     var layeredPreview: UIImage?
+    var isSelecting: Bool
     var isProcessing: Bool
 
     init(
@@ -22,6 +23,7 @@ struct ReelItem: Identifiable {
         selectedLayerID: Int? = nil,
         selectedCutout: ImageLayer? = nil,
         layeredPreview: UIImage? = nil,
+        isSelecting: Bool = false,
         isProcessing: Bool = false
     ) {
         self.id = id
@@ -31,6 +33,7 @@ struct ReelItem: Identifiable {
         self.selectedLayerID = selectedLayerID
         self.selectedCutout = selectedCutout
         self.layeredPreview = layeredPreview
+        self.isSelecting = isSelecting
         self.isProcessing = isProcessing
     }
 
@@ -66,6 +69,17 @@ struct ContentView: View {
                         Label("Añadir", systemImage: "plus")
                     }
                     .disabled(isImporting || isProcessing)
+                }
+
+                ToolbarItem(placement: .topBarLeading) {
+                    if !reelItems.isEmpty {
+                        Button {
+                            returnToHome()
+                        } label: {
+                            Label("Inicio", systemImage: "house")
+                        }
+                        .disabled(isImporting || isProcessing)
+                    }
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
@@ -171,6 +185,7 @@ struct ContentView: View {
             updated.selectedLayerID = nil
             updated.selectedCutout = nil
             updated.layeredPreview = nil
+            updated.isSelecting = false
             return updated
         }
 
@@ -199,7 +214,9 @@ struct ContentView: View {
 
     private func selectLayer(at location: CGPoint, in viewSize: CGSize, itemIndex: Int) {
         guard reelItems.indices.contains(itemIndex),
-              let scene = reelItems[itemIndex].scene else {
+              let scene = reelItems[itemIndex].scene,
+              !reelItems[itemIndex].isProcessing,
+              !reelItems[itemIndex].isSelecting else {
             return
         }
 
@@ -213,15 +230,35 @@ struct ContentView: View {
             x: (location.x - displayRect.minX) / displayRect.width * scene.size.width,
             y: (location.y - displayRect.minY) / displayRect.height * scene.size.height
         )
-        let selectedCutout = ImageProcessor.extractLayer(at: imagePoint, in: scene)
+        let itemID = reelItems[itemIndex].id
+        reelItems[itemIndex].isSelecting = true
 
-        reelItems[itemIndex].selectedCutout = selectedCutout
-        reelItems[itemIndex].selectedLayerID = selectedCutout?.id
-        reelItems[itemIndex].layeredPreview = ImageProcessor.composite(
-            scene: scene,
-            selectedLayerID: selectedCutout?.id,
-            selectedLayer: selectedCutout
-        )
+        Task.detached(priority: .userInitiated) {
+            let selectedCutout = ImageProcessor.extractLayer(at: imagePoint, in: scene)
+
+            await MainActor.run {
+                guard let index = reelItems.firstIndex(where: { $0.id == itemID }) else { return }
+
+                reelItems[index].isSelecting = false
+                reelItems[index].selectedCutout = selectedCutout
+                reelItems[index].selectedLayerID = selectedCutout?.id
+                reelItems[index].layeredPreview = ImageProcessor.composite(
+                    scene: scene,
+                    selectedLayerID: selectedCutout?.id,
+                    selectedLayer: selectedCutout
+                )
+
+                if selectedCutout == nil {
+                    message = "No se encontró un contorno en ese punto. Toca el centro visible de una pieza."
+                }
+            }
+        }
+    }
+
+    private func returnToHome() {
+        pickerItems = []
+        reelItems = []
+        message = nil
     }
 
     private func saveToPhotos(_ image: UIImage) {
@@ -284,7 +321,7 @@ private struct ReelCard: View {
                             )
                     }
 
-                    if item.isProcessing {
+                    if item.isProcessing || item.isSelecting {
                         ProgressView()
                             .tint(.white)
                             .scaleEffect(1.3)
@@ -299,7 +336,7 @@ private struct ReelCard: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white.opacity(0.85))
 
-                    if item.scene != nil && !item.isProcessing {
+                    if item.scene != nil && !item.isProcessing && !item.isSelecting {
                         Text("Toca una pieza para extraerla; el fondo quedará desenfocado")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.55))
@@ -324,7 +361,8 @@ private struct ReelCard: View {
     }
 
     private var statusText: String {
-        if item.isProcessing { return "Separando piezas…" }
+        if item.isProcessing { return "Preparando imagen…" }
+        if item.isSelecting { return "Analizando pieza tocada…" }
         if item.selectedCutout != nil { return "Pieza aislada: toca otra para cambiarla" }
         if item.scene != nil { return "Componentes listos: toca uno para aislarlo" }
         if item.processed != nil { return "Procesada" }

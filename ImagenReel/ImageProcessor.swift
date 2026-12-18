@@ -82,8 +82,6 @@ enum ImageProcessor {
     /// to split adjacent parts such as rollers, cables and screws.
     @available(iOS 11.0, *)
     static func extractLayer(at point: CGPoint, in scene: LayerScene) -> ImageLayer? {
-        guard layer(at: point, in: scene) != nil else { return nil }
-
         let normalized = normalizedImage(scene.base)
         guard let sourceCGImage = normalized.cgImage else { return nil }
 
