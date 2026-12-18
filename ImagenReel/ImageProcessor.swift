@@ -110,14 +110,16 @@ enum ImageProcessor {
 
         let contours = flattenedContours(observation.topLevelContours)
             .filter { contour in
-                let box = contour.boundingBox
+                let box = contour.normalizedPath.boundingBoxOfPath
                 return box.width >= 0.012 && box.height >= 0.012 &&
                     box.contains(normalizedPoint) &&
                     contour.normalizedPath.contains(normalizedPoint, using: .winding)
             }
             .sorted { lhs, rhs in
-                let leftArea = lhs.boundingBox.width * lhs.boundingBox.height
-                let rightArea = rhs.boundingBox.width * rhs.boundingBox.height
+                let leftBox = lhs.normalizedPath.boundingBoxOfPath
+                let rightBox = rhs.normalizedPath.boundingBoxOfPath
+                let leftArea = leftBox.width * leftBox.height
+                let rightArea = rightBox.width * rightBox.height
                 return leftArea < rightArea
             }
 
