@@ -1,43 +1,38 @@
-name: Build iPad IPA
+name: Build unsigned iPad IPA
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [main]
+  workflow_dispatch:
 
 jobs:
   build:
-    runs-on: macos-15
-
+    runs-on: macos-14
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Select Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: '16.4'
-
-      - name: Build unsigned archive
+      - name: Build unsigned application
         run: |
-          xcodebuild archive \
+          xcodebuild \
             -project ImagenReel.xcodeproj \
             -scheme ImagenReel \
+            -sdk iphoneos \
             -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/ImagenReel.xcarchive \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" \
+            build
 
       - name: Package IPA
         run: |
-          mkdir -p build/Payload
-          cp -R build/ImagenReel.xcarchive/Products/Applications/ImagenReel.app build/Payload/
-          ditto -c -k --sequesterRsrc --keepParent build/Payload build/ImagenReel-unsigned.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/ImagenReel.app Payload/
+          zip -qry ImagenReel-unsigned.ipa Payload
 
-      - name: Upload IPA
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: ImagenReel-unsigned-ipa
-          path: build/ImagenReel-unsigned.ipa
+          path: ImagenReel-unsigned.ipa
