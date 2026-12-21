@@ -13,6 +13,9 @@ Aplicación iPadOS de una sola pantalla para cargar imágenes desde la fototeca,
 - El análisis del toque se ejecuta en segundo plano para mantener la interfaz disponible y mostrar su progreso.
 - Botón Inicio para vaciar el reel y comenzar una nueva carga.
 - Zoom con gesto de pinza, paneo y selección sobre la coordenada de la imagen original; el botón `1x` restaura la vista.
+- El análisis comienza automáticamente al cargar la imagen; no hace falta pulsar una varita.
+- Botón visible `Nueva prueba` para borrar el reel y volver a la pantalla inicial.
+- La selección prioriza la máscara completa de la instancia tocada y evita devolver contornos internos de textura como si fueran piezas.
 - Guardado de la imagen procesada en Fotos.
 - Compartir una imagen procesada.
 
