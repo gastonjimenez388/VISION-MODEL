@@ -17,6 +17,7 @@ Separar cada pieza visible de una fotografía técnica —incluidas piezas peque
    - No considerar una propuesta como verdad: una asamblea mecánica puede llegar agrupada en una sola instancia.
 
 3. **Segmentación interactiva por instancia**
+   - La implementación actual hace primero tres pasadas locales guiadas por el punto tocado. Esto evita que la máscara global de Vision devuelva una asamblea completa cuando el objetivo es un roller o un tornillo.
    - Toque o trazo positivo: píxeles que pertenecen a la pieza.
    - Toque o trazo negativo: píxeles de la pieza vecina que deben excluirse.
    - Refinar la máscara con afinidad de color/textura, bordes, distancia al trazo y suavidad morfológica.
@@ -27,7 +28,13 @@ Separar cada pieza visible de una fotografía técnica —incluidas piezas peque
    - Evitar que piezas con contacto físico se fusionen por defecto.
    - Permitir “dividir”, “unir”, “agregar píxeles” y “quitar píxeles” antes de confirmar el recorte.
 
-5. **Clasificación opcional**
+5. **Inteligencia contextual V14**
+   - `SelectionContext` registra ubicación, conjunto y pieza solicitada.
+   - `ContextualFusionEngine` combina la confianza visual con el contexto declarado y expone una confianza de selección.
+   - `ContextEditor` implementa la primera versión de Dynamic Context Resolution: solicita contexto adicional cuando la evidencia es baja.
+   - Esta capa todavía no inventa etiquetas aeronáuticas; identificación y aislamiento siguen siendo procesos separados.
+
+6. **Clasificación opcional**
    - Para devolver nombres como actuador, roller, cable o tornillo hace falta un modelo entrenado con ejemplos del dominio.
    - El clasificador debe ejecutarse después de la segmentación y recibir el recorte/máscara, no la foto completa sin contexto.
    - Core ML es el destino de despliegue; los pesos deben incorporarse solo después de verificar licencia comercial y redistribución.
@@ -40,6 +47,6 @@ El iPad no debe cambiar silenciosamente los pesos del modelo con cada toque. La 
 
 ## Estado de este repositorio
 
-- Implementado: reel, procesamiento local automático al cargar, máscara de instancias Vision, selección de instancia completa priorizada sobre contornos internos, extracción al frente, fondo desenfocado, zoom/paneo, selección en coordenadas de imagen y botón Nueva prueba.
-- Pendiente: trazos positivos/negativos, edición manual de máscara, separación automática de piezas que se tocan, clasificación semántica y cache de tiles.
+- Implementado: reel, procesamiento local automático al cargar, segmentación guiada por toque en regiones locales, máscara de instancias Vision como respaldo, extracción al frente, fondo desenfocado, zoom/paneo, contexto V14, confianza de selección y botón Nueva prueba.
+- Pendiente: MobileSAM/Core ML con pesos auditados, trazos positivos/negativos, edición manual de máscara, separación automática de piezas que se tocan, embeddings MobileNetV2, clasificación semántica, grafo de conocimiento y cache de tiles.
 - Dependencias externas: ninguna. El código usa Vision, Core Image, UIKit y SwiftUI del sistema, y el código propio está bajo MIT.

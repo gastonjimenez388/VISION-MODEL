@@ -15,7 +15,8 @@ Aplicación iPadOS de una sola pantalla para cargar imágenes desde la fototeca,
 - Zoom con gesto de pinza, paneo y selección sobre la coordenada de la imagen original; el botón `1x` restaura la vista.
 - El análisis comienza automáticamente al cargar la imagen; no hace falta pulsar una varita.
 - Botón visible `Nueva prueba` para borrar el reel y volver a la pantalla inicial.
-- La selección prioriza la máscara completa de la instancia tocada y evita devolver contornos internos de textura como si fueran piezas.
+- La selección ejecuta primero una segmentación guiada en una región local alrededor del toque; así evita que una máscara global del asiento arrastre también el roller, cables o tornillos vecinos.
+- Panel `Contexto V14` para registrar ubicación del conjunto, sistema y pieza solicitada; el resultado muestra una confianza de selección y pide contexto adicional cuando la evidencia es baja.
 - Guardado de la imagen procesada en Fotos.
 - Compartir una imagen procesada.
 
@@ -39,6 +40,8 @@ El pipeline de procesamiento está aislado en `ImagenReel/ImageProcessor.swift`,
 
 ## Alcance del motor
 
-La versión actual combina la máscara de instancias de Vision con contornos interactivos. Esto permite seleccionar una región visible y extraerla, pero no asigna todavía nombres de ingeniería como “actuador”, “roller” o “tornillo”. Para ese reconocimiento se necesita un conjunto de imágenes etiquetadas y un modelo de detección/segmentación entrenado para las familias de piezas objetivo.
+La versión actual combina la máscara de instancias de Vision con una pasada guiada por punto en tres regiones locales y contornos interactivos como respaldo. Esto mejora el aislamiento de una pieza dentro de una asamblea, pero no asigna todavía nombres de ingeniería como “actuador”, “roller” o “tornillo”. El panel contextual V14 fusiona la evidencia visual con los datos que proporciona el técnico; no reemplaza todavía un modelo aeronáutico entrenado.
+
+La integración futura de MobileSAM/Core ML, MobileNetV2 y un modelo de contexto debe incluir el archivo de licencia de código y de pesos de cada modelo. El nombre de un repositorio open source no alcanza por sí solo para autorizar la redistribución comercial de todos sus checkpoints.
 
 El zoom es una ayuda para que el usuario pueda seleccionar piezas pequeñas; no inventa detalle que no exista en la fotografía. La selección se ejecuta en segundo plano y las coordenadas se convierten nuevamente al espacio de la imagen, incluso cuando la vista está ampliada o desplazada.
