@@ -484,18 +484,25 @@ private struct ZoomableImageView: View {
             let imageRect = AVMakeRect(aspectRatio: image.size, insideRect: bounds)
 
             ZStack {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: proxy.size.width, height: proxy.size.height)
+                // Keep the image transform separate from the gesture surface.
+                // SpatialTapGesture must report a point in the unscaled viewport;
+                // attaching it to a scaled view makes the tap drift after zooming.
+                ZStack {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
 
-                if isBusy {
-                    ProgressView()
-                        .tint(.white)
-                        .scaleEffect(1.3)
-                        .padding(22)
-                        .background(.black.opacity(0.55), in: Circle())
+                    if isBusy {
+                        ProgressView()
+                            .tint(.white)
+                            .scaleEffect(1.3)
+                            .padding(22)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
                 }
+                .scaleEffect(zoom)
+                .offset(offset)
 
                 if zoom > 1.01 && !isBusy {
                     VStack {
@@ -522,14 +529,12 @@ private struct ZoomableImageView: View {
                     }
                 }
             }
-            .scaleEffect(zoom)
-            .offset(offset)
             .contentShape(Rectangle())
             .gesture(
                 MagnificationGesture()
                     .onChanged { value in
                         zoom = min(max(committedZoom * value, 1), maximumZoom)
-                        offset = clampedOffset(offset, zoom: zoom, size: proxy.size)
+                        offset = clampedOffset(offset, zoom: zoom, imageRect: imageRect)
                     }
                     .onEnded { _ in
                         committedZoom = zoom
@@ -544,7 +549,7 @@ private struct ZoomableImageView: View {
                             width: committedOffset.width + value.translation.width,
                             height: committedOffset.height + value.translation.height
                         )
-                        offset = clampedOffset(proposed, zoom: zoom, size: proxy.size)
+                        offset = clampedOffset(proposed, zoom: zoom, imageRect: imageRect)
                     }
                     .onEnded { _ in
                         committedOffset = offset
@@ -565,7 +570,11 @@ private struct ZoomableImageView: View {
                             x: (untransformedPoint.x - imageRect.minX) / imageRect.width * image.size.width,
                             y: (untransformedPoint.y - imageRect.minY) / imageRect.height * image.size.height
                         )
-                        onSelect(imagePoint)
+                        let clampedPoint = CGPoint(
+                            x: min(max(imagePoint.x, 0), image.size.width),
+                            y: min(max(imagePoint.y, 0), image.size.height)
+                        )
+                        onSelect(clampedPoint)
                     }
             )
         }
@@ -575,9 +584,12 @@ private struct ZoomableImageView: View {
         .clipped()
     }
 
-    private func clampedOffset(_ proposed: CGSize, zoom: CGFloat, size: CGSize) -> CGSize {
-        let horizontalLimit = max(0, (size.width * zoom - size.width) / 2)
-        let verticalLimit = max(0, (size.height * zoom - size.height) / 2)
+    private func clampedOffset(_ proposed: CGSize, zoom: CGFloat, imageRect: CGRect) -> CGSize {
+        // Clamp against the actual aspect-fit image, not the whole iPad card.
+        // This keeps the coordinate transform stable for portrait photos and
+        // prevents a pan from moving the logical image center away from view.
+        let horizontalLimit = max(0, imageRect.width * (zoom - 1) / 2)
+        let verticalLimit = max(0, imageRect.height * (zoom - 1) / 2)
         return CGSize(
             width: min(max(proposed.width, -horizontalLimit), horizontalLimit),
             height: min(max(proposed.height, -verticalLimit), verticalLimit)

@@ -133,8 +133,16 @@ enum ImageProcessor {
             return ExtractionResult(layer: nil, confidence: 0)
         }
 
+        // The UI sends image-space points after undoing aspect-fit, zoom and
+        // pan. Clamp once more at the processor boundary so a rounding error
+        // can never select a neighboring component outside the image.
+        let scenePoint = CGPoint(
+            x: min(max(point.x, 0), scene.size.width),
+            y: min(max(point.y, 0), scene.size.height)
+        )
+
         if #available(iOS 17.0, *) {
-            if let guided = guidedInstanceLayer(at: point, in: scene, sourceCGImage: sourceCGImage) {
+            if let guided = guidedInstanceLayer(at: scenePoint, in: scene, sourceCGImage: sourceCGImage) {
                 return ExtractionResult(
                     layer: guided.layer,
                     confidence: ContextualFusionEngine.score(
@@ -146,7 +154,7 @@ enum ImageProcessor {
         }
 
         // Prefer a complete Vision instance over a tiny internal contour.
-        if let instance = bestInstanceLayer(at: point, in: scene) {
+        if let instance = bestInstanceLayer(at: scenePoint, in: scene) {
             return ExtractionResult(
                 layer: instance,
                 confidence: ContextualFusionEngine.score(visualConfidence: 0.56, context: context)
@@ -172,8 +180,8 @@ enum ImageProcessor {
             return ExtractionResult(layer: nil, confidence: 0)
         }
         let normalizedPoint = CGPoint(
-            x: point.x / scene.size.width,
-            y: 1 - (point.y / scene.size.height)
+            x: scenePoint.x / scene.size.width,
+            y: 1 - (scenePoint.y / scene.size.height)
         )
 
         let topLevelContours = observation.topLevelContours.filter { contour in
@@ -224,7 +232,7 @@ enum ImageProcessor {
         // Smaller crops resolve individual components; the larger crop is a
         // safety net for a long actuator or a component near the image edge.
         let cropFractions: [CGFloat] = [0.30, 0.44, 0.62]
-        var best: (layer: ImageLayer, confidence: Double, coverage: Double)?
+        var best: (layer: ImageLayer, confidence: Double, coverage: Double, support: Double)?
 
         for (cropIndex, fraction) in cropFractions.enumerated() {
             let cropSize = CGSize(
@@ -232,11 +240,13 @@ enum ImageProcessor {
                 height: max(256, scene.size.height * fraction)
             )
             let crop = centeredRect(around: point, size: cropSize, inside: fullRect)
+            let pixelsPerPointX = CGFloat(sourceCGImage.width) / scene.size.width
+            let pixelsPerPointY = CGFloat(sourceCGImage.height) / scene.size.height
             let cgCropRect = CGRect(
-                x: crop.minX,
-                y: CGFloat(sourceCGImage.height) - crop.maxY,
-                width: crop.width,
-                height: crop.height
+                x: crop.minX * pixelsPerPointX,
+                y: CGFloat(sourceCGImage.height) - crop.maxY * pixelsPerPointY,
+                width: crop.width * pixelsPerPointX,
+                height: crop.height * pixelsPerPointY
             ).integral
 
             guard let cropCGImage = sourceCGImage.cropping(to: cgCropRect) else { continue }
@@ -251,10 +261,6 @@ enum ImageProcessor {
             }
 
             guard let observation = request.results?.first else { continue }
-            let localSize = CGSize(width: cropCGImage.width, height: cropCGImage.height)
-            let localX = Int(localPoint.x.rounded())
-            let localY = Int(localPoint.y.rounded())
-
             for instance in observation.allInstances.prefix(16) {
                 do {
                     let maskBuffer = try observation.generateScaledMaskForImage(
@@ -263,14 +269,27 @@ enum ImageProcessor {
                     )
                     let maskCIImage = CIImage(cvPixelBuffer: maskBuffer)
                     guard let localMask = context.createCGImage(maskCIImage, from: maskCIImage.extent),
-                          localX >= 0, localY >= 0,
-                          localX < localMask.width, localY < localMask.height,
-                          maskContains(localMask, x: localX, y: localY) else {
+                          let localPointInMask = pixelPoint(
+                            localPoint,
+                            imageSize: CGSize(width: crop.width, height: crop.height),
+                            mask: localMask
+                          ),
+                          maskContains(
+                            localMask,
+                            x: localPointInMask.x,
+                            y: localPointInMask.y
+                          ) else {
                         continue
                     }
 
+                    let localSupport = sampledMaskSupport(
+                        localMask,
+                        x: localPointInMask.x,
+                        y: localPointInMask.y
+                    )
                     let coverage = sampledMaskCoverage(localMask)
                     guard coverage >= 0.004, coverage <= 0.82,
+                          localSupport >= 0.45,
                           !maskTouchesEdge(localMask) else {
                         continue
                     }
@@ -288,10 +307,17 @@ enum ImageProcessor {
                             mask: localMask
                         ),
                         confidence: candidateConfidence,
-                        coverage: coverage
+                        coverage: coverage,
+                        support: localSupport
                     )
 
-                    if best == nil || candidate.coverage < best!.coverage {
+                    // A tap in the interior is stronger evidence than a mask
+                    // that merely crosses the tap. Prefer support first, then
+                    // the smallest complete instance for nested proposals.
+                    if best == nil ||
+                        candidate.support > best!.support + 0.08 ||
+                        (abs(candidate.support - best!.support) <= 0.08 &&
+                         candidate.coverage < best!.coverage) {
                         best = candidate
                     }
                 } catch {
@@ -342,13 +368,9 @@ enum ImageProcessor {
         guard let referenceMask = scene.layers.first?.mask,
               !scene.layers.isEmpty else { return nil }
 
-        let x = Int((point.x / scene.size.width * CGFloat(referenceMask.width)).rounded())
-        let y = Int((point.y / scene.size.height * CGFloat(referenceMask.height)).rounded())
-        guard x >= 0, y >= 0 else { return nil }
-
         let candidates = scene.layers.filter { layer in
-            x < layer.mask.width && y < layer.mask.height &&
-                maskContains(layer.mask, x: x, y: y)
+            let layerPoint = pixelPoint(point, imageSize: scene.size, mask: layer.mask)
+            return maskContains(layer.mask, x: layerPoint.x, y: layerPoint.y)
         }
 
         return candidates.min { lhs, rhs in
@@ -375,6 +397,37 @@ enum ImageProcessor {
         }
 
         return samples == 0 ? 1 : Double(active) / Double(samples)
+    }
+
+    private static func sampledMaskSupport(_ mask: CGImage, x: Int, y: Int) -> Double {
+        let radius = max(2, min(mask.width, mask.height) / 48)
+        var active = 0
+        var samples = 0
+
+        for sampleY in stride(from: y - radius, through: y + radius, by: max(1, radius / 3)) {
+            for sampleX in stride(from: x - radius, through: x + radius, by: max(1, radius / 3)) {
+                guard sampleX >= 0, sampleY >= 0,
+                      sampleX < mask.width, sampleY < mask.height else { continue }
+                samples += 1
+                if maskContains(mask, x: sampleX, y: sampleY) { active += 1 }
+            }
+        }
+
+        return samples == 0 ? 0 : Double(active) / Double(samples)
+    }
+
+    private static func pixelPoint(
+        _ point: CGPoint,
+        imageSize: CGSize,
+        mask: CGImage
+    ) -> (x: Int, y: Int) {
+        guard imageSize.width > 0, imageSize.height > 0 else { return (0, 0) }
+        let x = Int((point.x / imageSize.width * CGFloat(mask.width - 1)).rounded())
+        let y = Int((point.y / imageSize.height * CGFloat(mask.height - 1)).rounded())
+        return (
+            min(max(x, 0), max(0, mask.width - 1)),
+            min(max(y, 0), max(0, mask.height - 1))
+        )
     }
 
     static func layer(at point: CGPoint, in scene: LayerScene) -> Int? {
