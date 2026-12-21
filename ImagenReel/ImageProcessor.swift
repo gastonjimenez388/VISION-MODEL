@@ -268,17 +268,19 @@ enum ImageProcessor {
                         from: requestHandler
                     )
                     let maskCIImage = CIImage(cvPixelBuffer: maskBuffer)
-                    guard let localMask = context.createCGImage(maskCIImage, from: maskCIImage.extent),
-                          let localPointInMask = pixelPoint(
-                            localPoint,
-                            imageSize: CGSize(width: crop.width, height: crop.height),
-                            mask: localMask
-                          ),
-                          maskContains(
-                            localMask,
-                            x: localPointInMask.x,
-                            y: localPointInMask.y
-                          ) else {
+                    guard let localMask = context.createCGImage(maskCIImage, from: maskCIImage.extent) else {
+                        continue
+                    }
+                    let localPointInMask = pixelPoint(
+                        localPoint,
+                        imageSize: CGSize(width: crop.width, height: crop.height),
+                        mask: localMask
+                    )
+                    guard maskContains(
+                        localMask,
+                        x: localPointInMask.x,
+                        y: localPointInMask.y
+                    ) else {
                         continue
                     }
 
@@ -365,8 +367,7 @@ enum ImageProcessor {
     }
 
     private static func bestInstanceLayer(at point: CGPoint, in scene: LayerScene) -> ImageLayer? {
-        guard let referenceMask = scene.layers.first?.mask,
-              !scene.layers.isEmpty else { return nil }
+        guard !scene.layers.isEmpty else { return nil }
 
         let candidates = scene.layers.filter { layer in
             let layerPoint = pixelPoint(point, imageSize: scene.size, mask: layer.mask)
