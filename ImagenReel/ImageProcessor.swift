@@ -314,11 +314,13 @@ enum ImageProcessor {
                     )
 
                     // A tap in the interior is stronger evidence than a mask
-                    // that merely crosses the tap. Prefer support first, then
-                    // the smallest complete instance for nested proposals.
+                    // that merely crosses the tap. Balance interior support
+                    // with compactness: a large seat-pan mask can contain the
+                    // tap, but it is not the roller the technician selected.
+                    let compactness = localSupport * (1 - min(1, coverage * 1.35))
                     if best == nil ||
-                        candidate.support > best!.support + 0.08 ||
-                        (abs(candidate.support - best!.support) <= 0.08 &&
+                        compactness > best!.support * (1 - min(1, best!.coverage * 1.35)) + 0.04 ||
+                        (abs(compactness - best!.support * (1 - min(1, best!.coverage * 1.35))) <= 0.04 &&
                          candidate.coverage < best!.coverage) {
                         best = candidate
                     }
@@ -483,17 +485,18 @@ enum ImageProcessor {
 
         let bytesPerPixel = max(1, mask.bitsPerPixel / 8)
         let dataLength = CFDataGetLength(data)
-        let candidateRows = [y, mask.height - 1 - y]
-
-        for row in candidateRows where row >= 0 && row < mask.height {
-            let offset = row * mask.bytesPerRow + x * bytesPerPixel
-            guard offset >= 0, offset < dataLength else { continue }
-            if bytes[offset] > 18 {
-                return true
-            }
+        // `pixelPoint` uses the image's top-left coordinate system. A CGImage
+        // data provider stores rows from the bottom, so exactly one vertical
+        // conversion is required here. Testing both rows made a tap match an
+        // unrelated instance mirrored across the image and was a major cause
+        // of extracting the whole seat pan instead of the roller.
+        guard x >= 0, x < mask.width, y >= 0, y < mask.height else {
+            return false
         }
-
-        return false
+        let row = mask.height - 1 - y
+        let offset = row * mask.bytesPerRow + x * bytesPerPixel
+        guard offset >= 0, offset < dataLength else { return false }
+        return bytes[offset] > 18
     }
 
     @available(iOS 11.0, *)
