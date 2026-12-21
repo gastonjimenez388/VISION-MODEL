@@ -12,6 +12,7 @@ struct ReelItem: Identifiable {
     var selectedLayerID: Int?
     var selectedCutout: ImageLayer?
     var layeredPreview: UIImage?
+    var selectionConfidence: Double?
     var isSelecting: Bool
     var isProcessing: Bool
 
@@ -23,6 +24,7 @@ struct ReelItem: Identifiable {
         selectedLayerID: Int? = nil,
         selectedCutout: ImageLayer? = nil,
         layeredPreview: UIImage? = nil,
+        selectionConfidence: Double? = nil,
         isSelecting: Bool = false,
         isProcessing: Bool = false
     ) {
@@ -33,6 +35,7 @@ struct ReelItem: Identifiable {
         self.selectedLayerID = selectedLayerID
         self.selectedCutout = selectedCutout
         self.layeredPreview = layeredPreview
+        self.selectionConfidence = selectionConfidence
         self.isSelecting = isSelecting
         self.isProcessing = isProcessing
     }
@@ -49,6 +52,8 @@ struct ContentView: View {
     @State private var isProcessing = false
     @State private var message: String?
     @State private var processingGeneration = UUID()
+    @State private var selectionContext = SelectionContext()
+    @State private var isShowingContext = false
 
     var body: some View {
         NavigationStack {
@@ -94,6 +99,9 @@ struct ContentView: View {
                 Button("Aceptar", role: .cancel) { message = nil }
             } message: {
                 Text(message ?? "")
+            }
+            .sheet(isPresented: $isShowingContext) {
+                ContextEditor(context: $selectionContext)
             }
         }
         .preferredColorScheme(.dark)
@@ -145,9 +153,33 @@ struct ContentView: View {
                 .tint(.white)
                 .foregroundStyle(.black)
                 .accessibilityLabel("Nueva prueba: borrar imagen y volver al inicio")
+
+                Button {
+                    isShowingContext = true
+                } label: {
+                    Label("Contexto", systemImage: "scope")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .accessibilityLabel("Contexto de conjunto y pieza")
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
+
+            if selectionContext.area != .unknown ||
+                !selectionContext.assembly.isEmpty ||
+                !selectionContext.requestedPart.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "brain.head.profile")
+                    Text(contextSummary)
+                        .lineLimit(1)
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.cyan.opacity(0.9))
+                .padding(.horizontal, 18)
+                .padding(.bottom, 8)
+            }
 
             ScrollView(.vertical) {
                 LazyVStack(spacing: 14) {
@@ -207,6 +239,7 @@ struct ContentView: View {
                 updated.selectedLayerID = nil
                 updated.selectedCutout = nil
                 updated.layeredPreview = nil
+                updated.selectionConfidence = nil
                 updated.isSelecting = false
             }
             return updated
@@ -251,7 +284,12 @@ struct ContentView: View {
         reelItems[itemIndex].isSelecting = true
 
         Task.detached(priority: .userInitiated) {
-            let selectedCutout = ImageProcessor.extractLayer(at: imagePoint, in: scene)
+            let result = ImageProcessor.extractSelection(
+                at: imagePoint,
+                in: scene,
+                context: selectionContext
+            )
+            let selectedCutout = result.layer
 
             await MainActor.run {
                 guard let index = reelItems.firstIndex(where: { $0.id == itemID }) else { return }
@@ -259,6 +297,7 @@ struct ContentView: View {
                 reelItems[index].isSelecting = false
                 reelItems[index].selectedCutout = selectedCutout
                 reelItems[index].selectedLayerID = selectedCutout?.id
+                reelItems[index].selectionConfidence = selectedCutout == nil ? nil : result.confidence
                 reelItems[index].layeredPreview = ImageProcessor.composite(
                     scene: scene,
                     selectedLayerID: selectedCutout?.id,
@@ -267,6 +306,9 @@ struct ContentView: View {
 
                 if selectedCutout == nil {
                     message = "No se encontró un contorno en ese punto. Toca el centro visible de una pieza."
+                } else if result.confidence < 0.62 {
+                    message = "La pieza quedó aislada, pero la evidencia es baja. Abre Contexto y especifica el conjunto o la pieza para validar la selección."
+                    isShowingContext = true
                 }
             }
         }
@@ -278,6 +320,19 @@ struct ContentView: View {
         reelItems = []
         isProcessing = false
         message = nil
+        selectionContext = SelectionContext()
+        isShowingContext = false
+    }
+
+    private var contextSummary: String {
+        var values = [selectionContext.area.rawValue]
+        if !selectionContext.assembly.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            values.append(selectionContext.assembly)
+        }
+        if !selectionContext.requestedPart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            values.append("pieza: \(selectionContext.requestedPart)")
+        }
+        return values.joined(separator: " · ")
     }
 
     private func saveToPhotos(_ image: UIImage) {
@@ -363,10 +418,51 @@ private struct ReelCard: View {
     private var statusText: String {
         if item.isProcessing { return "Preparando imagen…" }
         if item.isSelecting { return "Analizando pieza tocada…" }
-        if item.selectedCutout != nil { return "Pieza aislada: toca otra para cambiarla" }
+        if let confidence = item.selectionConfidence {
+            return "Pieza aislada · confianza \(Int(confidence * 100))%"
+        }
         if item.scene != nil { return "Componentes listos: toca uno para aislarlo" }
         if item.processed != nil { return "Procesada" }
         return "Original"
+    }
+}
+
+private struct ContextEditor: View {
+    @Binding var context: SelectionContext
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Ubicación", selection: $context.area) {
+                        ForEach(AircraftArea.allCases) { area in
+                            Text(area.rawValue).tag(area)
+                        }
+                    }
+                    TextField("Conjunto o sistema (opcional)", text: $context.assembly)
+                    TextField("Pieza solicitada: roller, actuador…", text: $context.requestedPart)
+                } header: {
+                    Text("Resolución contextual")
+                } footer: {
+                    Text("Este contexto ayuda a validar la selección visual. No inventa un nombre de pieza si todavía no existe un modelo aeronáutico entrenado.")
+                }
+
+                Section {
+                    Label("La extracción sigue comenzando al tocar la imagen", systemImage: "hand.tap")
+                    Label("La lupa permite seleccionar piezas pequeñas", systemImage: "magnifyingglass")
+                }
+                .font(.footnote)
+            }
+            .navigationTitle("Contexto V14")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Listo") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 

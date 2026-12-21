@@ -15,6 +15,41 @@ struct LayerScene {
     let size: CGSize
 }
 
+enum AircraftArea: String, CaseIterable, Identifiable {
+    case unknown = "Sin especificar"
+    case seatPan = "Seat pan / asiento"
+    case armrest = "Apoyabrazo"
+    case seatMechanism = "Mecanismo del asiento"
+    case cabinPanel = "Panel o revestimiento de cabina"
+    case landingGear = "Tren de aterrizaje"
+    case other = "Otro conjunto"
+
+    var id: String { rawValue }
+}
+
+struct SelectionContext {
+    var area: AircraftArea = .unknown
+    var assembly: String = ""
+    var requestedPart: String = ""
+}
+
+struct ExtractionResult {
+    let layer: ImageLayer?
+    let confidence: Double
+}
+
+enum ContextualFusionEngine {
+    /// V14 currently fuses explicit technician context with visual evidence.
+    /// It does not pretend that a free-text request is a trained part classifier.
+    static func score(visualConfidence: Double, context: SelectionContext) -> Double {
+        var score = visualConfidence
+        if context.area != .unknown { score += 0.08 }
+        if !context.assembly.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { score += 0.04 }
+        if !context.requestedPart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { score += 0.03 }
+        return min(0.99, score)
+    }
+}
+
 enum ImageProcessor {
     private static let context = CIContext()
     // Keep more source detail for zoomed selection of screws, cables and small fittings.
@@ -79,19 +114,43 @@ enum ImageProcessor {
     }
 
     /// Creates a coherent cutout around the exact point touched by the user.
-    /// Existing Vision instance masks are preferred because they preserve the
-    /// complete object. Contours are only a fallback and top-level contours are
-    /// used first so internal texture regions are not returned as a "piece".
+    /// A local, point-guided Vision pass runs first. This prevents a global
+    /// foreground group (for example the whole seat pan) from winning when the
+    /// technician taps a roller, screw or actuator inside that group.
     @available(iOS 11.0, *)
     static func extractLayer(at point: CGPoint, in scene: LayerScene) -> ImageLayer? {
+        extractSelection(at: point, in: scene, context: .init()).layer
+    }
+
+    @available(iOS 11.0, *)
+    static func extractSelection(
+        at point: CGPoint,
+        in scene: LayerScene,
+        context: SelectionContext
+    ) -> ExtractionResult {
         let normalized = normalizedImage(scene.base)
-        guard let sourceCGImage = normalized.cgImage else { return nil }
+        guard let sourceCGImage = normalized.cgImage else {
+            return ExtractionResult(layer: nil, confidence: 0)
+        }
+
+        if #available(iOS 17.0, *) {
+            if let guided = guidedInstanceLayer(at: point, in: scene, sourceCGImage: sourceCGImage) {
+                return ExtractionResult(
+                    layer: guided.layer,
+                    confidence: ContextualFusionEngine.score(
+                        visualConfidence: guided.confidence,
+                        context: context
+                    )
+                )
+            }
+        }
 
         // Prefer a complete Vision instance over a tiny internal contour.
-        // This is the main fix for selections that previously returned a
-        // visually unrelated patch of pixels.
         if let instance = bestInstanceLayer(at: point, in: scene) {
-            return instance
+            return ExtractionResult(
+                layer: instance,
+                confidence: ContextualFusionEngine.score(visualConfidence: 0.56, context: context)
+            )
         }
 
         let handler = VNImageRequestHandler(
@@ -106,10 +165,12 @@ enum ImageProcessor {
         do {
             try handler.perform([request])
         } catch {
-            return nil
+            return ExtractionResult(layer: nil, confidence: 0)
         }
 
-        guard let observation = request.results?.first else { return nil }
+        guard let observation = request.results?.first else {
+            return ExtractionResult(layer: nil, confidence: 0)
+        }
         let normalizedPoint = CGPoint(
             x: point.x / scene.size.width,
             y: 1 - (point.y / scene.size.height)
@@ -142,14 +203,139 @@ enum ImageProcessor {
                 continue
             }
 
-            return ImageLayer(
-                id: 100_000,
-                image: cutout,
-                mask: mask
+            return ExtractionResult(
+                layer: ImageLayer(id: 100_000, image: cutout, mask: mask),
+                confidence: ContextualFusionEngine.score(visualConfidence: 0.42, context: context)
             )
         }
 
-        return nil
+        return ExtractionResult(layer: nil, confidence: 0)
+    }
+
+    @available(iOS 17.0, *)
+    private static func guidedInstanceLayer(
+        at point: CGPoint,
+        in scene: LayerScene,
+        sourceCGImage: CGImage
+    ) -> (layer: ImageLayer, confidence: Double)? {
+        let fullRect = CGRect(origin: .zero, size: scene.size)
+        guard fullRect.contains(point) else { return nil }
+
+        // Smaller crops resolve individual components; the larger crop is a
+        // safety net for a long actuator or a component near the image edge.
+        let cropFractions: [CGFloat] = [0.30, 0.44, 0.62]
+        var best: (layer: ImageLayer, confidence: Double, coverage: Double)?
+
+        for (cropIndex, fraction) in cropFractions.enumerated() {
+            let cropSize = CGSize(
+                width: max(256, scene.size.width * fraction),
+                height: max(256, scene.size.height * fraction)
+            )
+            let crop = centeredRect(around: point, size: cropSize, inside: fullRect)
+            let cgCropRect = CGRect(
+                x: crop.minX,
+                y: CGFloat(sourceCGImage.height) - crop.maxY,
+                width: crop.width,
+                height: crop.height
+            ).integral
+
+            guard let cropCGImage = sourceCGImage.cropping(to: cgCropRect) else { continue }
+            let localPoint = CGPoint(x: point.x - crop.minX, y: point.y - crop.minY)
+            let requestHandler = VNImageRequestHandler(cgImage: cropCGImage, orientation: .up, options: [:])
+            let request = VNGenerateForegroundInstanceMaskRequest()
+
+            do {
+                try requestHandler.perform([request])
+            } catch {
+                continue
+            }
+
+            guard let observation = request.results?.first else { continue }
+            let localSize = CGSize(width: cropCGImage.width, height: cropCGImage.height)
+            let localX = Int(localPoint.x.rounded())
+            let localY = Int(localPoint.y.rounded())
+
+            for instance in observation.allInstances.prefix(16) {
+                do {
+                    let maskBuffer = try observation.generateScaledMaskForImage(
+                        forInstances: IndexSet(integer: instance),
+                        from: requestHandler
+                    )
+                    let maskCIImage = CIImage(cvPixelBuffer: maskBuffer)
+                    guard let localMask = context.createCGImage(maskCIImage, from: maskCIImage.extent),
+                          localX >= 0, localY >= 0,
+                          localX < localMask.width, localY < localMask.height,
+                          maskContains(localMask, x: localX, y: localY) else {
+                        continue
+                    }
+
+                    let coverage = sampledMaskCoverage(localMask)
+                    guard coverage >= 0.004, coverage <= 0.82,
+                          !maskTouchesEdge(localMask) else {
+                        continue
+                    }
+
+                    guard let localCutout = cutoutImage(source: cropCGImage, mask: localMask),
+                          let placedCutout = placeCutout(localCutout, in: crop, sceneSize: scene.size) else {
+                        continue
+                    }
+
+                    let candidateConfidence = min(0.94, 0.72 + (1 - coverage) * 0.20)
+                    let candidate = (
+                        layer: ImageLayer(
+                            id: 200_000 + cropIndex,
+                            image: placedCutout,
+                            mask: localMask
+                        ),
+                        confidence: candidateConfidence,
+                        coverage: coverage
+                    )
+
+                    if best == nil || candidate.coverage < best!.coverage {
+                        best = candidate
+                    }
+                } catch {
+                    continue
+                }
+            }
+        }
+
+        return best.map { (layer: $0.layer, confidence: $0.confidence) }
+    }
+
+    private static func centeredRect(around point: CGPoint, size: CGSize, inside bounds: CGRect) -> CGRect {
+        let width = min(size.width, bounds.width)
+        let height = min(size.height, bounds.height)
+        var rect = CGRect(
+            x: point.x - width / 2,
+            y: point.y - height / 2,
+            width: width,
+            height: height
+        )
+        if rect.minX < bounds.minX { rect.origin.x = bounds.minX }
+        if rect.maxX > bounds.maxX { rect.origin.x = bounds.maxX - rect.width }
+        if rect.minY < bounds.minY { rect.origin.y = bounds.minY }
+        if rect.maxY > bounds.maxY { rect.origin.y = bounds.maxY - rect.height }
+        return rect.integral
+    }
+
+    private static func placeCutout(_ cutout: UIImage, in rect: CGRect, sceneSize: CGSize) -> UIImage? {
+        let renderer = UIGraphicsImageRenderer(size: sceneSize)
+        return renderer.image { _ in
+            cutout.draw(in: rect)
+        }
+    }
+
+    private static func maskTouchesEdge(_ mask: CGImage) -> Bool {
+        let lastX = max(0, mask.width - 1)
+        let lastY = max(0, mask.height - 1)
+        for x in stride(from: 0, through: lastX, by: max(1, mask.width / 64)) {
+            if maskContains(mask, x: x, y: 0) || maskContains(mask, x: x, y: lastY) { return true }
+        }
+        for y in stride(from: 0, through: lastY, by: max(1, mask.height / 64)) {
+            if maskContains(mask, x: 0, y: y) || maskContains(mask, x: lastX, y: y) { return true }
+        }
+        return false
     }
 
     private static func bestInstanceLayer(at point: CGPoint, in scene: LayerScene) -> ImageLayer? {
