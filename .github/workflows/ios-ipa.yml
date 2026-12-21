@@ -3,6 +3,7 @@ name: Build unsigned iPad IPA
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 jobs:
@@ -36,3 +37,11 @@ jobs:
         with:
           name: ImagenReel-unsigned-ipa
           path: ImagenReel-unsigned.ipa
+
+      - name: Publish IPA release asset
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ImagenReel-unsigned.ipa
+          name: VISION MODEL iPad IPA ${{ github.ref_name }}
+          generate_release_notes: true
