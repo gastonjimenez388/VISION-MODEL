@@ -78,14 +78,21 @@ enum ImageProcessor {
         }
     }
 
-    /// Creates a new cutout around the exact point touched by the user.
-    /// Vision's generic instance segmentation often groups an entire assembly
-    /// together, so the interactive selection uses the image's closed contours
-    /// to split adjacent parts such as rollers, cables and screws.
+    /// Creates a coherent cutout around the exact point touched by the user.
+    /// Existing Vision instance masks are preferred because they preserve the
+    /// complete object. Contours are only a fallback and top-level contours are
+    /// used first so internal texture regions are not returned as a "piece".
     @available(iOS 11.0, *)
     static func extractLayer(at point: CGPoint, in scene: LayerScene) -> ImageLayer? {
         let normalized = normalizedImage(scene.base)
         guard let sourceCGImage = normalized.cgImage else { return nil }
+
+        // Prefer a complete Vision instance over a tiny internal contour.
+        // This is the main fix for selections that previously returned a
+        // visually unrelated patch of pixels.
+        if let instance = bestInstanceLayer(at: point, in: scene) {
+            return instance
+        }
 
         let handler = VNImageRequestHandler(
             cgImage: sourceCGImage,
@@ -108,7 +115,13 @@ enum ImageProcessor {
             y: 1 - (point.y / scene.size.height)
         )
 
-        let contours = flattenedContours(observation.topLevelContours)
+        let topLevelContours = observation.topLevelContours.filter { contour in
+            let box = contour.normalizedPath.boundingBoxOfPath
+            return box.width >= 0.012 && box.height >= 0.012 &&
+                box.contains(normalizedPoint) &&
+                contour.normalizedPath.contains(normalizedPoint, using: .winding)
+        }
+        let contours = (topLevelContours.isEmpty ? flattenedContours(observation.topLevelContours) : topLevelContours)
             .filter { contour in
                 let box = contour.normalizedPath.boundingBoxOfPath
                 return box.width >= 0.012 && box.height >= 0.012 &&
@@ -137,6 +150,45 @@ enum ImageProcessor {
         }
 
         return nil
+    }
+
+    private static func bestInstanceLayer(at point: CGPoint, in scene: LayerScene) -> ImageLayer? {
+        guard let referenceMask = scene.layers.first?.mask,
+              !scene.layers.isEmpty else { return nil }
+
+        let x = Int((point.x / scene.size.width * CGFloat(referenceMask.width)).rounded())
+        let y = Int((point.y / scene.size.height * CGFloat(referenceMask.height)).rounded())
+        guard x >= 0, y >= 0 else { return nil }
+
+        let candidates = scene.layers.filter { layer in
+            x < layer.mask.width && y < layer.mask.height &&
+                maskContains(layer.mask, x: x, y: y)
+        }
+
+        return candidates.min { lhs, rhs in
+            sampledMaskCoverage(lhs.mask) < sampledMaskCoverage(rhs.mask)
+        }
+    }
+
+    /// Estimates mask coverage without scanning every pixel. The smallest
+    /// complete instance containing the tap wins, which helps with screws,
+    /// brackets and cables when Vision returns overlapping proposals.
+    private static func sampledMaskCoverage(_ mask: CGImage) -> Double {
+        guard mask.width > 0, mask.height > 0 else { return 1 }
+        let step = max(1, min(mask.width, mask.height) / 96)
+        var active = 0
+        var samples = 0
+
+        for y in stride(from: 0, to: mask.height, by: step) {
+            for x in stride(from: 0, to: mask.width, by: step) {
+                samples += 1
+                if maskContains(mask, x: x, y: y) {
+                    active += 1
+                }
+            }
+        }
+
+        return samples == 0 ? 1 : Double(active) / Double(samples)
     }
 
     static func layer(at point: CGPoint, in scene: LayerScene) -> Int? {

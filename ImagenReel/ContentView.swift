@@ -48,6 +48,7 @@ struct ContentView: View {
     @State private var isImporting = false
     @State private var isProcessing = false
     @State private var message: String?
+    @State private var processingGeneration = UUID()
 
     var body: some View {
         NavigationStack {
@@ -82,14 +83,6 @@ struct ContentView: View {
                     }
                 }
 
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        processAll()
-                    } label: {
-                        Label("Extraer piezas", systemImage: "wand.and.stars")
-                    }
-                    .disabled(reelItems.isEmpty || isProcessing)
-                }
             }
             .task(id: pickerItems) {
                 await importSelectedImages()
@@ -115,7 +108,7 @@ struct ContentView: View {
                 Text("Tu reel de imágenes")
                 .font(.title2.weight(.semibold))
 
-            Text("Carga imágenes, procesa una y toca una pieza para extraerla al frente")
+            Text("Carga una imagen y toca una pieza para extraerla al frente")
                 .foregroundStyle(.white.opacity(0.65))
 
             PhotosPicker(selection: $pickerItems, maxSelectionCount: 30, matching: .images) {
@@ -134,22 +127,45 @@ struct ContentView: View {
     }
 
     private var reel: some View {
-        ScrollView(.vertical) {
-            LazyVStack(spacing: 14) {
-                ForEach(Array(reelItems.enumerated()), id: \.element.id) { index, item in
-                    ReelCard(item: item) { imagePoint in
-                        selectLayer(at: imagePoint, itemIndex: index)
-                    } onSave: {
-                        saveToPhotos(item.displayedImage)
-                    } onShare: {
-                        share(item.displayedImage)
-                    }
+        VStack(spacing: 0) {
+            HStack {
+                Label("Toca una pieza para extraerla", systemImage: "hand.tap")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.82))
+
+                Spacer()
+
+                Button {
+                    returnToHome()
+                } label: {
+                    Label("Nueva prueba", systemImage: "arrow.counterclockwise")
+                        .font(.subheadline.weight(.semibold))
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(.white)
+                .foregroundStyle(.black)
+                .accessibilityLabel("Nueva prueba: borrar imagen y volver al inicio")
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
+
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 14) {
+                    ForEach(Array(reelItems.enumerated()), id: \.element.id) { index, item in
+                        ReelCard(item: item) { imagePoint in
+                            selectLayer(at: imagePoint, itemIndex: index)
+                        } onSave: {
+                            saveToPhotos(item.displayedImage)
+                        } onShare: {
+                            share(item.displayedImage)
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+            }
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
     }
 
     private func importSelectedImages() async {
@@ -174,22 +190,31 @@ struct ContentView: View {
 
         if !imported.isEmpty {
             reelItems.append(contentsOf: imported)
+            beginProcessing(for: imported.map(\.id))
         }
     }
 
-    private func processAll() {
+    private func beginProcessing(for itemIDs: [UUID]) {
+        guard !itemIDs.isEmpty else { return }
+
+        let generation = UUID()
+        processingGeneration = generation
         isProcessing = true
         reelItems = reelItems.map { item in
             var updated = item
-            updated.isProcessing = true
-            updated.selectedLayerID = nil
-            updated.selectedCutout = nil
-            updated.layeredPreview = nil
-            updated.isSelecting = false
+            if itemIDs.contains(item.id) {
+                updated.isProcessing = true
+                updated.selectedLayerID = nil
+                updated.selectedCutout = nil
+                updated.layeredPreview = nil
+                updated.isSelecting = false
+            }
             return updated
         }
 
-        let itemsToProcess = reelItems.map { (id: $0.id, original: $0.original) }
+        let itemsToProcess = reelItems
+            .filter { itemIDs.contains($0.id) }
+            .map { (id: $0.id, original: $0.original) }
         Task.detached(priority: .userInitiated) {
             let processed = itemsToProcess.map { item in
                 let result = ImageProcessor.processAndAnalyze(item.original)
@@ -200,6 +225,8 @@ struct ContentView: View {
             }
 
             await MainActor.run {
+                guard processingGeneration == generation else { return }
+
                 for result in processed {
                     guard let index = reelItems.firstIndex(where: { $0.id == result.id }) else { continue }
                     reelItems[index].processed = result.processed
@@ -246,8 +273,10 @@ struct ContentView: View {
     }
 
     private func returnToHome() {
+        processingGeneration = UUID()
         pickerItems = []
         reelItems = []
+        isProcessing = false
         message = nil
     }
 
