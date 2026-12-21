@@ -17,7 +17,9 @@ struct LayerScene {
 
 enum ImageProcessor {
     private static let context = CIContext()
-    private static let maxDimension: CGFloat = 2048
+    // Keep more source detail for zoomed selection of screws, cables and small fittings.
+    // A future tiled pyramid can raise this without holding the entire image in memory.
+    private static let maxDimension: CGFloat = 4096
 
     static func process(_ image: UIImage) -> UIImage? {
         guard let input = CIImage(image: image) else { return nil }
