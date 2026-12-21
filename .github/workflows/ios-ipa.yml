@@ -6,6 +6,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
@@ -44,4 +47,3 @@ jobs:
         with:
           files: ImagenReel-unsigned.ipa
           name: VISION MODEL iPad IPA ${{ github.ref_name }}
-          generate_release_notes: true
