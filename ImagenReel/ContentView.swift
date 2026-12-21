@@ -137,8 +137,8 @@ struct ContentView: View {
         ScrollView(.vertical) {
             LazyVStack(spacing: 14) {
                 ForEach(Array(reelItems.enumerated()), id: \.element.id) { index, item in
-                    ReelCard(item: item) { location, viewSize in
-                        selectLayer(at: location, in: viewSize, itemIndex: index)
+                    ReelCard(item: item) { imagePoint in
+                        selectLayer(at: imagePoint, itemIndex: index)
                     } onSave: {
                         saveToPhotos(item.displayedImage)
                     } onShare: {
@@ -212,7 +212,7 @@ struct ContentView: View {
         }
     }
 
-    private func selectLayer(at location: CGPoint, in viewSize: CGSize, itemIndex: Int) {
+    private func selectLayer(at imagePoint: CGPoint, itemIndex: Int) {
         guard reelItems.indices.contains(itemIndex),
               let scene = reelItems[itemIndex].scene,
               !reelItems[itemIndex].isProcessing,
@@ -220,16 +220,6 @@ struct ContentView: View {
             return
         }
 
-        let displayRect = AVMakeRect(
-            aspectRatio: scene.size,
-            insideRect: CGRect(origin: .zero, size: viewSize)
-        )
-        guard displayRect.contains(location) else { return }
-
-        let imagePoint = CGPoint(
-            x: (location.x - displayRect.minX) / displayRect.width * scene.size.width,
-            y: (location.y - displayRect.minY) / displayRect.height * scene.size.height
-        )
         let itemID = reelItems[itemIndex].id
         reelItems[itemIndex].isSelecting = true
 
@@ -299,36 +289,17 @@ struct ContentView: View {
 
 private struct ReelCard: View {
     let item: ReelItem
-    let onSelect: (CGPoint, CGSize) -> Void
+    let onSelect: (CGPoint) -> Void
     let onSave: () -> Void
     let onShare: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Image(uiImage: item.displayedImage)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
-                .overlay {
-                    GeometryReader { proxy in
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .gesture(
-                                SpatialTapGesture().onEnded { value in
-                                    onSelect(value.location, proxy.size)
-                                }
-                            )
-                    }
-
-                    if item.isProcessing || item.isSelecting {
-                        ProgressView()
-                            .tint(.white)
-                            .scaleEffect(1.3)
-                            .padding(22)
-                            .background(.black.opacity(0.55), in: Circle())
-                    }
-                }
+            ZoomableImageView(
+                image: item.displayedImage,
+                isBusy: item.isProcessing || item.isSelecting,
+                onSelect: onSelect
+            )
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -337,7 +308,7 @@ private struct ReelCard: View {
                         .foregroundStyle(.white.opacity(0.85))
 
                     if item.scene != nil && !item.isProcessing && !item.isSelecting {
-                        Text("Toca una pieza para extraerla; el fondo quedará desenfocado")
+                        Text("Pinza para ampliar, arrastra y toca una pieza; el fondo quedará desenfocado")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.55))
                     }
@@ -367,6 +338,125 @@ private struct ReelCard: View {
         if item.scene != nil { return "Componentes listos: toca uno para aislarlo" }
         if item.processed != nil { return "Procesada" }
         return "Original"
+    }
+}
+
+private struct ZoomableImageView: View {
+    let image: UIImage
+    let isBusy: Bool
+    let onSelect: (CGPoint) -> Void
+
+    @State private var zoom: CGFloat = 1
+    @State private var committedZoom: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var committedOffset: CGSize = .zero
+
+    private let maximumZoom: CGFloat = 6
+
+    var body: some View {
+        GeometryReader { proxy in
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            let imageRect = AVMakeRect(aspectRatio: image.size, insideRect: bounds)
+
+            ZStack {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+
+                if isBusy {
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(1.3)
+                        .padding(22)
+                        .background(.black.opacity(0.55), in: Circle())
+                }
+
+                if zoom > 1.01 && !isBusy {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Button {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    zoom = 1
+                                    committedZoom = 1
+                                    offset = .zero
+                                    committedOffset = .zero
+                                }
+                            } label: {
+                                Label("Restablecer zoom", systemImage: "1.magnifyingglass")
+                                    .labelStyle(.iconOnly)
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                    .padding(10)
+                                    .background(.black.opacity(0.62), in: Circle())
+                            }
+                            .padding(12)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+            .scaleEffect(zoom)
+            .offset(offset)
+            .contentShape(Rectangle())
+            .gesture(
+                MagnificationGesture()
+                    .onChanged { value in
+                        zoom = min(max(committedZoom * value, 1), maximumZoom)
+                        offset = clampedOffset(offset, zoom: zoom, size: proxy.size)
+                    }
+                    .onEnded { _ in
+                        committedZoom = zoom
+                        committedOffset = offset
+                    }
+            )
+            .simultaneousGesture(
+                DragGesture()
+                    .onChanged { value in
+                        guard committedZoom > 1.01 || zoom > 1.01 else { return }
+                        let proposed = CGSize(
+                            width: committedOffset.width + value.translation.width,
+                            height: committedOffset.height + value.translation.height
+                        )
+                        offset = clampedOffset(proposed, zoom: zoom, size: proxy.size)
+                    }
+                    .onEnded { _ in
+                        committedOffset = offset
+                    }
+            )
+            .simultaneousGesture(
+                SpatialTapGesture()
+                    .onEnded { value in
+                        guard !isBusy else { return }
+
+                        let untransformedPoint = CGPoint(
+                            x: (value.location.x - bounds.midX - offset.width) / zoom + bounds.midX,
+                            y: (value.location.y - bounds.midY - offset.height) / zoom + bounds.midY
+                        )
+                        guard imageRect.contains(untransformedPoint) else { return }
+
+                        let imagePoint = CGPoint(
+                            x: (untransformedPoint.x - imageRect.minX) / imageRect.width * image.size.width,
+                            y: (untransformedPoint.y - imageRect.minY) / imageRect.height * image.size.height
+                        )
+                        onSelect(imagePoint)
+                    }
+            )
+        }
+        .frame(maxWidth: .infinity)
+        .aspectRatio(image.size, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .clipped()
+    }
+
+    private func clampedOffset(_ proposed: CGSize, zoom: CGFloat, size: CGSize) -> CGSize {
+        let horizontalLimit = max(0, (size.width * zoom - size.width) / 2)
+        let verticalLimit = max(0, (size.height * zoom - size.height) / 2)
+        return CGSize(
+            width: min(max(proposed.width, -horizontalLimit), horizontalLimit),
+            height: min(max(proposed.height, -verticalLimit), verticalLimit)
+        )
     }
 }
 
