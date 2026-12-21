@@ -40,6 +40,6 @@ El iPad no debe cambiar silenciosamente los pesos del modelo con cada toque. La 
 
 ## Estado de este repositorio
 
-- Implementado: reel, procesamiento local, máscara de instancias Vision, contorno interactivo, extracción al frente, fondo desenfocado, zoom/paneo y selección en coordenadas de imagen.
+- Implementado: reel, procesamiento local automático al cargar, máscara de instancias Vision, selección de instancia completa priorizada sobre contornos internos, extracción al frente, fondo desenfocado, zoom/paneo, selección en coordenadas de imagen y botón Nueva prueba.
 - Pendiente: trazos positivos/negativos, edición manual de máscara, separación automática de piezas que se tocan, clasificación semántica y cache de tiles.
 - Dependencias externas: ninguna. El código usa Vision, Core Image, UIKit y SwiftUI del sistema, y el código propio está bajo MIT.
